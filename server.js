@@ -17,6 +17,9 @@ const save = () => {
   fs.renameSync(tmp, DB);
 };
 
+process.on('uncaughtException', (e) => console.error('uncaught:', e));
+process.on('unhandledRejection', (e) => console.error('unhandled:', e));
+
 const busy = new Set();
 async function process_(order) {
   if (busy.has(order.id) || !['paid', 'issuing', 'error'].includes(order.status)) return;
@@ -49,8 +52,11 @@ http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'GET' && url.pathname === '/') {
+      const file = ['./index.html', './public/index.html'].map((p) => new URL(p, import.meta.url)).find((u) => fs.existsSync(u));
+      if (!file) throw new Error('Не найден index.html: положи его рядом с server.js');
+      const page = fs.readFileSync(file);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'no-referrer' });
-      return res.end(fs.readFileSync(new URL('./public/index.html', import.meta.url)));
+      return res.end(page);
     }
     if (req.method === 'GET' && url.pathname === '/api/plans')
       return send(res, 200, { enabled: enabled(), plans: PLANS.filter((p) => p.price > 0) });
@@ -85,6 +91,7 @@ http.createServer(async (req, res) => {
     send(res, 404, { error: 'Не найдено' });
   } catch (e) {
     console.error(e.message);
+    if (res.headersSent) return res.end();
     send(res, 500, { error: 'Что-то пошло не так, попробуй ещё раз' });
   }
 }).listen(PORT, () => console.log(`${SITE_URL} · продажи ${enabled() ? 'включены' : 'выключены'}`));
