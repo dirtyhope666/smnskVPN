@@ -130,6 +130,23 @@ http.createServer(async (req, res) => {
       }
       return send(res, 200, out);
     }
+    // Временная тестовая покупка. Тратит деньги с партнёрского баланса, работает только с confirm=yes.
+    if (req.method === 'GET' && url.pathname === '/debug/test-buy' && process.env.DEBUG_TOKEN
+        && same(url.searchParams.get('t') || '', process.env.DEBUG_TOKEN)) {
+      if (url.searchParams.get('confirm') !== 'yes') return send(res, 400, { error: 'Добавь в адрес &confirm=yes: это спишет деньги с баланса' });
+      const tariff = Number(url.searchParams.get('tariff'));
+      if (!Number.isInteger(tariff) || tariff < 1) return send(res, 400, { error: 'Укажи &tariff=номер тарифа' });
+      const shape = (v) => (v && typeof v === 'object' ? (Array.isArray(v) ? v.map(shape) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shape(x)])))
+        : typeof v === 'string' ? `string(${v.length}) ${v.slice(0, 8)}…` : v);
+      const client = (await api('POST', '/api/v1/clients', { body: { external_id: `test:${Date.now()}` } })).data;
+      const sub = await api('POST', '/api/v1/subscriptions', { idem: randomUUID(), body: { client_id: client.id, tariff_id: tariff } });
+      let last = sub;
+      for (let i = 0; i < 5 && last.status === 202 && last.data?.id; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        last = await api('GET', `/api/v1/subscriptions/${last.data.id}`);
+      }
+      return send(res, 200, { shape_to_send_me: { status: last.status, body: shape(last.data) }, raw_for_you: last.data });
+    }
     send(res, 404, { error: 'Не найдено' });
   } catch (e) {
     console.error(e.message);
