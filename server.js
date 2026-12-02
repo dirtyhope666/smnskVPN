@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { PLANS } from './config.js';
 import { payment } from './payment.js';
-import { fulfill } from './fulfill.js';
+import { fulfill, api } from './fulfill.js';
 
 const PORT = process.env.PORT || 3000;
 const SITE_URL = process.env.SITE_URL || `http://localhost:${PORT}`;
@@ -87,6 +87,15 @@ http.createServer(async (req, res) => {
       const order = orders[m[1]];
       if (!order || !same(url.searchParams.get('t') || '', order.token)) return send(res, 404, { error: 'Заказ не найден' });
       return send(res, 200, { status: order.status, access: order.access || null });
+    }
+    // Временная диагностика: только чтение, включается переменной DEBUG_TOKEN. После настройки убери её.
+    if (req.method === 'GET' && url.pathname === '/debug' && process.env.DEBUG_TOKEN
+        && same(url.searchParams.get('t') || '', process.env.DEBUG_TOKEN)) {
+      const out = {};
+      for (const p of ['/api/v1/products', '/api/v1/balance', '/api/v1/whitelist/packages', '/api/v1/custom-tariffs/rules']) {
+        try { out[p] = (await api('GET', p)).data; } catch (e) { out[p] = 'ERROR ' + e.message; }
+      }
+      return send(res, 200, out);
     }
     send(res, 404, { error: 'Не найдено' });
   } catch (e) {
