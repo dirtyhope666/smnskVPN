@@ -1,14 +1,37 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
-import { PLANS } from './config.js';
+import { SELL, BOT_URL } from './config.js';
 import { payment } from './payment.js';
 import { fulfill, api } from './fulfill.js';
 
 const PORT = process.env.PORT || 3000;
 const SITE_URL = process.env.SITE_URL || `http://localhost:${PORT}`;
 const DB = new URL(process.env.DB_FILE || './orders.json', import.meta.url);
-const enabled = () => payment.ready && Boolean(process.env.API_KEY) && PLANS.some((p) => p.price > 0);
+const enabled = () => payment.ready && Boolean(process.env.API_KEY);
+
+// Тарифы берём из API и кэшируем на 5 минут. Если API недоступен, используем последние известные.
+const plural = (n, a, b, c) => (n % 10 === 1 && n % 100 !== 11 ? a : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? b : c);
+let cache = { at: 0, plans: [] };
+async function loadPlans() {
+  if (cache.plans.length && Date.now() - cache.at < 300000) return cache.plans;
+  try {
+    const list = (await api('GET', '/api/v1/products')).data;
+    const plans = list
+      .filter((p) => !SELL.ids || SELL.ids.includes(p.id))
+      .map((p) => {
+        const cost = Number(p.partner_price_rub);
+        const price = Number(SELL.prices[p.id] ?? p.retail_price_rub);
+        const d = p.device_limit;
+        return { id: p.id, title: p.name, price, cost, days: p.duration_days, special: p.plan_type === 'whitelist_only',
+          description: (new RegExp(`(^|\\D)${p.duration_days}(\\D|$)`).test(p.name) ? '' : `${p.duration_days} ${plural(p.duration_days, 'день', 'дня', 'дней')}, `) + `до ${d} ${plural(d, 'устройства', 'устройств', 'устройств')}` };
+      })
+      .filter((p) => Number.isFinite(p.price) && Number.isFinite(p.cost) && p.price > 0 && p.price >= p.cost)
+      .sort((a, b) => a.special - b.special || a.days - b.days || a.price - b.price);
+    cache = { at: Date.now(), plans };
+  } catch (e) { console.error('Тарифы не загрузились:', e.message); }
+  return cache.plans;
+}
 
 const orders = fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB)) : {};
 const save = () => {
@@ -27,11 +50,12 @@ async function process_(order) {
   try { await fulfill(order, save); }
   catch (e) {
     console.error(order.id, e.message);
-    order.status = 'error'; order.attempts = (order.attempts || 0) + 1; save();
+    order.status = 'error'; order.attempts = (order.attempts || 0) + 1;
+    order.nextTry = Date.now() + Math.min(3600000, 15000 * 2 ** order.attempts); save();
   } finally { busy.delete(order.id); }
 }
 // Повтор незавершённых выдач (и после перезапуска сервера).
-setInterval(() => Object.values(orders).filter((o) => (o.attempts || 0) < 20).forEach(process_),
+setInterval(() => Object.values(orders).filter((o) => (o.attempts || 0) < 30 && Date.now() >= (o.nextTry || 0)).forEach(process_),
   Number(process.env.RETRY_MS || 15000));
 
 const hits = new Map();
@@ -59,7 +83,11 @@ http.createServer(async (req, res) => {
       return res.end(page);
     }
     if (req.method === 'GET' && url.pathname === '/api/plans')
-      return send(res, 200, { enabled: enabled(), plans: PLANS.filter((p) => p.price > 0) });
+    {
+      const plans = process.env.API_KEY ? await loadPlans() : [];
+      return send(res, 200, { enabled: enabled(), botUrl: BOT_URL,
+        plans: plans.map(({ id, title, price, description }) => ({ id, title, price, description })) });
+    }
 
     if (req.method === 'POST' && url.pathname === '/api/orders') {
       if (!enabled()) return send(res, 503, { error: 'Оплата на сайте пока не подключена' });
@@ -67,10 +95,15 @@ http.createServer(async (req, res) => {
       hits.set(ip, (hits.get(ip) || 0) + 1);
       if (hits.get(ip) > 20) return send(res, 429, { error: 'Слишком много попыток, подожди минуту' });
       const { planId } = JSON.parse(await readBody(req));
-      const plan = PLANS.find((p) => p.id === planId && p.price > 0);
+      const plan = (await loadPlans()).find((p) => p.id === planId);
       if (!plan) return send(res, 400, { error: 'Тариф не найден' });
+      // Не продаём, если на партнёрском балансе не хватит денег на выдачу.
+      const rub = Number((await api('GET', '/api/v1/balance')).data?.rub);
+      const reserved = Object.values(orders).filter((o) => ['paid', 'issuing', 'error'].includes(o.status) && !o.access)
+        .reduce((sum, o) => sum + (o.cost || 0), 0);
+      if (!(rub - reserved >= plan.cost)) return send(res, 503, { error: 'Сейчас оформить на сайте нельзя. Напиши в поддержку в Telegram.' });
       const order = { id: randomUUID(), token: randomBytes(24).toString('hex'), idempotencyKey: randomUUID(),
-        tariffId: plan.id, price: plan.price, status: 'new', createdAt: new Date().toISOString() };
+        tariffId: plan.id, price: plan.price, cost: plan.cost, status: 'new', createdAt: new Date().toISOString() };
       orders[order.id] = order; save();
       const payUrl = await payment.createPayment(order, `${SITE_URL}/?order=${order.id}&t=${order.token}`);
       return send(res, 200, { payUrl });
@@ -92,7 +125,7 @@ http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/debug' && process.env.DEBUG_TOKEN
         && same(url.searchParams.get('t') || '', process.env.DEBUG_TOKEN)) {
       const out = {};
-      for (const p of ['/api/v1/products', '/api/v1/balance', '/api/v1/whitelist/packages', '/api/v1/custom-tariffs/rules']) {
+      for (const p of ['/api/v1/balance', '/api/v1/subscriptions?limit=2', '/api/v1/clients?limit=2']) {
         try { out[p] = (await api('GET', p)).data; } catch (e) { out[p] = 'ERROR ' + e.message; }
       }
       return send(res, 200, out);

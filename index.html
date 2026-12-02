@@ -58,6 +58,10 @@ section{padding-block:72px 0}
 .plans{display:grid;gap:12px}
 .plan{width:100%;display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:24px 20px}
 .plan p{color:var(--mute);font-size:14px}.plan .btn{margin-top:8px}.price{font:600 28px var(--d);letter-spacing:-.04em}
+.tier{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 16px;padding:16px 20px;text-align:left}
+.tier h3{grid-column:1;grid-row:1}.tier .price{grid-column:2;grid-row:1;font-size:22px;text-align:right}
+.tier p{grid-column:1;grid-row:2;font-size:13px}.tier .btn{grid-column:2;grid-row:2;margin-top:8px;min-height:40px;padding:0 18px;font-size:14px}
+.plans{gap:10px}
 .status{max-width:400px;margin:0 auto 12px;padding:16px 20px;border-radius:20px;background:var(--glass);overflow-wrap:anywhere;white-space:pre-line;font-size:14px}
 
 .faq{padding:4px 20px}
@@ -76,6 +80,35 @@ footer .logo{margin-bottom:10px;color:var(--fg)}
 .tabs a{position:relative;z-index:1;display:grid;place-items:center;height:36px;font-size:13px;font-weight:500;color:var(--mute);border-radius:99px;transition:color .3s}
 .tabs a[aria-current]{color:var(--fg)}
 .lens{position:absolute;top:5px;bottom:5px;left:5px;width:calc((100% - 10px)/4);border-radius:99px;background:linear-gradient(180deg,rgba(255,255,255,.2),rgba(255,255,255,.07));box-shadow:inset 0 1px 0 rgba(255,255,255,.32),inset 0 -1px 0 rgba(255,255,255,.08);transform:translateX(calc(var(--i,0)*100%));transition:transform .5s var(--spring)}
+/* Компьютер: шире колонка, первый экран в две колонки */
+@media(min-width:900px){
+.wrap{max-width:1040px}
+h2{font-size:28px;margin-bottom:32px}
+section{padding-block:110px 0}
+.hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);column-gap:48px;align-items:center;text-align:left;padding-block:28px 0;
+grid-template-areas:"logo logo" ". m" "h m" "lead m" "act m" ". m" ". hint";grid-template-rows:auto 1fr auto auto auto 1fr auto}
+.hero .logo{grid-area:logo;justify-content:flex-start;font-size:16px}.hero .logo svg{width:24px;height:26px}
+.mascot{grid-area:m;width:min(100%,430px);margin:0;justify-self:center}
+.hint{grid-area:hint;text-align:center;margin:10px 0 0;font-size:13px}
+h1{grid-area:h;text-align:left;font-size:clamp(40px,4.4vw,56px)}
+.lead{grid-area:lead;margin:20px 0 0;max-width:420px;font-size:17px}
+.actions{grid-area:act;justify-content:flex-start;margin-top:30px}
+.card{max-width:none}
+#rings{display:grid;grid-template-columns:1fr 1fr;column-gap:56px;max-width:780px;padding:14px 36px}
+.row{padding-block:18px}
+.plans{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.plans>.plan:only-child{grid-column:2}
+.tier h3{grid-column:1/-1;grid-row:1}.tier p{grid-column:1/-1;grid-row:2;margin-bottom:14px}
+.tier .price{grid-column:1;grid-row:3;text-align:left;font-size:26px}.tier .btn{grid-column:2;grid-row:3;margin-top:0}
+.tier{padding:20px 22px}
+.status{max-width:560px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);max-width:900px;padding:18px 20px}
+.steps .row{grid-template-columns:1fr;justify-items:center;text-align:center;gap:14px;padding:22px 16px}
+.steps .row p{margin-top:4px}
+.faq{max-width:760px;padding:6px 32px}
+.q button{font-size:16px}
+.tabs{width:400px;bottom:24px}
+}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
 </style>
 
@@ -182,11 +215,12 @@ const box=$('#plans'),note=$('#order');
 const say=t=>{note.hidden=false;note.textContent=t};
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text)n.textContent=text;return n};
 const api=async(u,o)=>{const r=await fetch(u,o),j=await r.json();if(!r.ok)throw new Error(j.error||'Ошибка сервера');return j};
-if(location.protocol.startsWith('http'))api('api/plans').then(({plans,enabled})=>{
- if(!enabled||!plans.length)return;box.textContent='';
- plans.forEach(p=>{const c=el('div','card glass plan'),btn=el('button','btn main','Купить');btn.type='button';
+if(location.protocol.startsWith('http'))api('api/plans').then(({plans,enabled,botUrl})=>{
+ if(!plans.length)return;box.textContent='';
+ plans.forEach(p=>{const c=el('div','card glass plan tier'),btn=enabled?el('button','btn main','Купить'):el('a','btn main','Оформить в боте');
+  if(enabled)btn.type='button';else{btn.href=botUrl;btn.target='_blank';btn.rel='noopener'}
   c.append(el('h3','',p.title),el('div','price',p.price+' ₽'),el('p','',p.description),btn);box.append(c);
-  btn.onclick=async()=>{btn.disabled=true;try{const o=await api('api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({planId:p.id})});location.href=o.payUrl}catch(e){say(e.message);btn.disabled=false}}});
+  if(enabled)btn.onclick=async()=>{btn.disabled=true;try{const o=await api('api/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({planId:p.id})});location.href=o.payUrl}catch(e){say(e.message);btn.disabled=false}}});
 }).catch(()=>{});
 const q=new URLSearchParams(location.search),oid=q.get('order');
 if(oid){let n=0;say('Проверяем оплату…');$('#buy').scrollIntoView();
